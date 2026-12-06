@@ -1,0 +1,6 @@
+{
+  "name": "Office Grid Print Studio",
+  "description": "Zero-login browser studio for designing custom row-and-column print layouts on any office paper size with exact millimeter calibration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

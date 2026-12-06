@@ -1,16 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
+  CheckCircle2,
   Download,
   FileCode2,
   Grid3x3,
   ImageDown,
   Layers,
   Moon,
+  Palette,
   Printer,
   SlidersHorizontal,
   Sun,
+  X,
 } from 'lucide-react';
 import { ContentBuilderPanel } from './components/ContentBuilderPanel';
+import { LabelDesigner } from './components/LabelDesigner';
 import { PaperCanvas } from './components/PaperCanvas';
 import { PrintSheetLayer } from './components/PrintSheetLayer';
 import { SheetConfigPanel } from './components/SheetConfigPanel';
@@ -18,6 +23,8 @@ import { PAPER_PRESETS, specFromPreset } from './data/presets';
 import {
   AssetRecord,
   CellItem,
+  CustomDesignCellItem,
+  CustomLabelDesign,
   PaperSpec,
   SavedTemplate,
   SheetLayout,
@@ -31,12 +38,14 @@ import {
 import { calculateGridMetrics } from './utils/gridMath';
 import {
   getAllAssetsFromIDB,
+  loadLabelDesignsFromLS,
   loadLayoutFromLS,
   loadPrefsFromLS,
   loadSpecFromLS,
   loadTemplatesFromLS,
   loadTrayFromLS,
   putAssetInIDB,
+  saveLabelDesignsToLS,
   saveLayoutToLS,
   savePrefsToLS,
   saveSpecToLS,
@@ -45,7 +54,8 @@ import {
 } from './utils/storage';
 
 const DEFAULT_PREFS: StudioPreferences = {
-  theme: 'light',
+  theme: 'dark',
+  canvasBg: 'dark',
   showCutGuides: true,
   showRulers: true,
   zoom: 0,
@@ -118,15 +128,29 @@ export default function App() {
     loadTemplatesFromLS()
   );
 
-  const [prefs, setPrefs] = useState<StudioPreferences>(
-    () => loadPrefsFromLS() || DEFAULT_PREFS
+  const [savedLabelDesigns, setSavedLabelDesigns] = useState<CustomLabelDesign[]>(() =>
+    loadLabelDesignsFromLS()
   );
 
+  const [prefs, setPrefs] = useState<StudioPreferences>(() => {
+    const loaded = loadPrefsFromLS();
+    return loaded ? { ...DEFAULT_PREFS, ...loaded } : DEFAULT_PREFS;
+  });
+
   const [assetsById, setAssetsById] = useState<Record<string, AssetRecord>>({});
+  const [workspaceMode, setWorkspaceMode] = useState<'sheet' | 'designer'>('sheet');
   const [leftTab, setLeftTab] = useState<'sheet' | 'content'>('content');
   const [activePage, setActivePage] = useState(0);
   const [selectedTrayItemId, setSelectedTrayItemId] = useState<string | null>(null);
   const [exportBusy, setExportBusy] = useState(false);
+
+  const [exportBanner, setExportBanner] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    downloadUrl?: string;
+    filename?: string;
+  } | null>(null);
+  const [showPrintModal, setShowPrintModal] = useState(false);
 
   // Sync dark mode class on <html>
   useEffect(() => {
@@ -151,7 +175,7 @@ export default function App() {
     });
   }, []);
 
-  // Persist spec, layout, tray, templates
+  // Persist spec, layout, tray, templates, label designs
   useEffect(() => {
     saveSpecToLS(spec);
   }, [spec]);
@@ -167,6 +191,10 @@ export default function App() {
   useEffect(() => {
     saveTemplatesToLS(savedTemplates);
   }, [savedTemplates]);
+
+  useEffect(() => {
+    saveLabelDesignsToLS(savedLabelDesigns);
+  }, [savedLabelDesigns]);
 
   const metrics = useMemo(() => calculateGridMetrics(spec), [spec]);
 
@@ -217,6 +245,45 @@ export default function App() {
     }
   };
 
+  const handleBringDesignToTray = (
+    design: CustomLabelDesign,
+    mode: 'tray' | 'tray_and_sheet' | 'place_next'
+  ) => {
+    const item: CustomDesignCellItem = {
+      id: `design-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      type: 'custom_design',
+      design,
+    };
+    setTray((prev) => [item, ...prev]);
+    setSelectedTrayItemId(item.id);
+
+    if (mode === 'place_next') {
+      const slotsPerPage = spec.rows * spec.cols;
+      setLayout((prev) => {
+        const next = prev.map((p) => [...p]);
+        for (let p = activePage; p < next.length; p++) {
+          for (let s = 0; s < slotsPerPage; s++) {
+            if (!next[p][s]) {
+              next[p][s] = {
+                ...item,
+                id: `${item.type}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              };
+              return next;
+            }
+          }
+        }
+        const newPage = createEmptyPage(slotsPerPage);
+        newPage[0] = item;
+        next.push(newPage);
+        setActivePage(next.length - 1);
+        return next;
+      });
+      setWorkspaceMode('sheet');
+    } else if (mode === 'tray_and_sheet') {
+      setWorkspaceMode('sheet');
+    }
+  };
+
   const handlePlaceItem = (pageIndex: number, slotIndex: number, item: CellItem) => {
     setLayout((prev) => {
       const next = prev.map((p) => [...p]);
@@ -250,7 +317,6 @@ export default function App() {
       if (!source) return prev;
       const next = prev.map((p) => [...p]);
 
-      // Search starting from slotIndex + 1 on current page, then following pages
       for (let p = pageIndex; p < next.length; p++) {
         const start = p === pageIndex ? slotIndex + 1 : 0;
         for (let s = start; s < slotsPerPage; s++) {
@@ -264,7 +330,6 @@ export default function App() {
         }
       }
 
-      // If all slots full, add a new page and put it at slot 0
       const newPage = createEmptyPage(slotsPerPage);
       newPage[0] = {
         ...source,
@@ -363,13 +428,25 @@ export default function App() {
 
   const handleDownloadPdf = async () => {
     setExportBusy(true);
+    setExportBanner(null);
     try {
-      await downloadExactPdf({
+      const { blobUrl, filename } = await downloadExactPdf({
         spec,
         metrics,
         layout,
         assetsById,
         showCutGuides: prefs.showCutGuides,
+      });
+      setExportBanner({
+        type: 'success',
+        message: `Generated exact-mm PDF (${filename}).`,
+        downloadUrl: blobUrl,
+        filename,
+      });
+    } catch (err) {
+      setExportBanner({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'PDF export failed.',
       });
     } finally {
       setExportBusy(false);
@@ -378,13 +455,25 @@ export default function App() {
 
   const handleDownloadHtml = async () => {
     setExportBusy(true);
+    setExportBanner(null);
     try {
-      await downloadStandaloneHtml({
+      const { blobUrl, filename } = await downloadStandaloneHtml({
         spec,
         metrics,
         layout,
         assetsById,
         showCutGuides: prefs.showCutGuides,
+      });
+      setExportBanner({
+        type: 'success',
+        message: `Generated printable HTML (${filename}).`,
+        downloadUrl: blobUrl,
+        filename,
+      });
+    } catch (err) {
+      setExportBanner({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'HTML export failed.',
       });
     } finally {
       setExportBusy(false);
@@ -407,6 +496,19 @@ export default function App() {
     }
   };
 
+  const handlePrint100 = () => {
+    try {
+      window.print();
+    } catch {
+      // Ignored if sandbox blocks print
+    }
+    // In embedded preview iframes, window.print() is often blocked by sandbox permissions;
+    // open a responsive Print Options modal so the user always gets immediate feedback and 100%-scale export routes.
+    if (window.self !== window.top) {
+      setShowPrintModal(true);
+    }
+  };
+
   const selectedTrayItem = useMemo(
     () => tray.find((t) => t.id === selectedTrayItemId) || null,
     [tray, selectedTrayItemId]
@@ -417,13 +519,42 @@ export default function App() {
       {/* Main Studio Shell (Hidden when printing) */}
       <div className="print:hidden h-screen w-screen overflow-hidden flex flex-col bg-zinc-100 dark:bg-slate-950 text-zinc-900 dark:text-slate-100">
         {/* Top Bar: Clean 3-Zone Drafting Header */}
-        <header className="h-14 px-4 lg:px-6 bg-white dark:bg-slate-900 border-b border-zinc-200 dark:border-slate-800 flex items-center justify-between gap-6 shrink-0">
-          {/* Zone 1: Brand Wordmark */}
-          <div className="flex items-center gap-2.5 shrink-0">
-            <Grid3x3 className="w-5 h-5 text-orange-600 shrink-0" />
-            <span className="font-display text-base font-bold tracking-tight text-zinc-900 dark:text-white whitespace-nowrap">
-              Office Grid Print Studio
-            </span>
+        <header className="h-14 px-4 lg:px-6 bg-white dark:bg-slate-900 border-b border-zinc-200 dark:border-slate-800 flex items-center justify-between gap-4 shrink-0">
+          {/* Zone 1: Brand Wordmark + Mode Switcher */}
+          <div className="flex items-center gap-4 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
+              <Grid3x3 className="w-5 h-5 text-orange-600 shrink-0" />
+              <span className="font-display text-base font-bold tracking-tight text-zinc-900 dark:text-white whitespace-nowrap">
+                Office Grid Print Studio
+              </span>
+            </div>
+
+            <div className="flex items-center p-0.5 rounded-md bg-zinc-100 dark:bg-slate-800 border border-zinc-200 dark:border-slate-700">
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('sheet')}
+                className={`px-3 py-1 rounded text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  workspaceMode === 'sheet'
+                    ? 'bg-white dark:bg-slate-700 text-zinc-900 dark:text-white shadow-xs'
+                    : 'text-zinc-600 dark:text-slate-400 hover:text-zinc-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Grid3x3 className="w-3.5 h-3.5" />
+                Print Canvas
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('designer')}
+                className={`px-3 py-1 rounded text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  workspaceMode === 'designer'
+                    ? 'bg-white dark:bg-slate-700 text-zinc-900 dark:text-white shadow-xs'
+                    : 'text-zinc-600 dark:text-slate-400 hover:text-zinc-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Palette className="w-3.5 h-3.5 text-orange-500" />
+                Label Designer
+              </button>
+            </div>
           </div>
 
           {/* Zone 2: Clean Unboxed Sheet Spec Summary */}
@@ -448,8 +579,8 @@ export default function App() {
               onClick={() =>
                 setPrefs((p) => ({ ...p, theme: p.theme === 'light' ? 'dark' : 'light' }))
               }
-              aria-label="Toggle color theme"
-              title="Toggle light/dark workspace"
+              aria-label="Toggle workspace theme"
+              title="Toggle light/dark interface theme"
               className="h-8 w-8 rounded-md border border-zinc-200 dark:border-slate-700 hover:bg-zinc-50 dark:hover:bg-slate-800 flex items-center justify-center text-zinc-600 dark:text-slate-300 transition-colors shrink-0"
             >
               {prefs.theme === 'light' ? (
@@ -483,7 +614,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={handlePrint100}
               className="h-8 px-3 rounded-md border border-zinc-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-zinc-50 dark:hover:bg-slate-700 text-xs font-medium text-zinc-800 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -502,104 +633,234 @@ export default function App() {
           </div>
         </header>
 
-        {/* Main Split Workbench */}
-        <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
-          {/* Left Workbench */}
-          <aside className="w-full lg:w-[360px] xl:w-[384px] h-[44vh] lg:h-full bg-white dark:bg-slate-900 border-b lg:border-b-0 lg:border-r border-zinc-200 dark:border-slate-800 flex flex-col shrink-0">
-            {/* Workbench Switcher */}
-            <div className="h-11 px-3 border-b border-zinc-200 dark:border-slate-800 flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => setLeftTab('sheet')}
-                className={`flex-1 h-8 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-                  leftTab === 'sheet'
-                    ? 'bg-zinc-100 dark:bg-slate-800 text-zinc-900 dark:text-white'
-                    : 'text-zinc-500 dark:text-slate-400 hover:text-zinc-800 dark:hover:text-slate-200'
-                }`}
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                Sheet & Grid
-              </button>
-              <button
-                type="button"
-                onClick={() => setLeftTab('content')}
-                className={`flex-1 h-8 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-                  leftTab === 'content'
-                    ? 'bg-zinc-100 dark:bg-slate-800 text-zinc-900 dark:text-white'
-                    : 'text-zinc-500 dark:text-slate-400 hover:text-zinc-800 dark:hover:text-slate-200'
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5" />
-                Items & Tray ({tray.length})
-              </button>
-            </div>
-
-            <div className="flex-1 min-h-0 overflow-y-auto studio-scroll">
-              {leftTab === 'sheet' ? (
-                <SheetConfigPanel
-                  spec={spec}
-                  metrics={metrics}
-                  savedTemplates={savedTemplates}
-                  onChangeSpec={handleSpecChange}
-                  onSaveTemplate={handleSaveTemplate}
-                  onDeleteTemplate={handleDeleteTemplate}
-                  onImportTemplateJson={handleImportTemplateJson}
-                />
+        {/* Export Feedback / Fallback Link Bar */}
+        {exportBanner && (
+          <div
+            className={`px-4 py-2 border-b text-xs flex items-center justify-between gap-3 ${
+              exportBanner.type === 'error'
+                ? 'bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-900 text-red-800 dark:text-red-200'
+                : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {exportBanner.type === 'error' ? (
+                <AlertCircle className="w-4 h-4 shrink-0" />
               ) : (
-                <ContentBuilderPanel
-                  spec={spec}
-                  totalPages={layout.length}
-                  activePage={activePage}
-                  tray={tray}
-                  selectedTrayItemId={selectedTrayItemId}
-                  assetsById={assetsById}
-                  onAddItemsToTray={handleAddItemsToTray}
-                  onSelectTrayItem={setSelectedTrayItemId}
-                  onRemoveTrayItem={(id) => {
-                    setTray((prev) => prev.filter((t) => t.id !== id));
-                    if (selectedTrayItemId === id) setSelectedTrayItemId(null);
-                  }}
-                  onClearTray={() => {
-                    setTray([]);
-                    setSelectedTrayItemId(null);
-                  }}
-                  onRegisterAssets={handleRegisterAssets}
-                  onBatchFillFromSlot={handleBatchFillFromSlot}
-                />
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              )}
+              <span className="truncate font-medium">{exportBanner.message}</span>
+              {exportBanner.downloadUrl && (
+                <a
+                  href={exportBanner.downloadUrl}
+                  download={exportBanner.filename}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline font-semibold hover:no-underline shrink-0"
+                >
+                  Open / Save File
+                </a>
               )}
             </div>
-          </aside>
+            <button
+              type="button"
+              onClick={() => setExportBanner(null)}
+              className="p-0.5 opacity-70 hover:opacity-100"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
-          {/* Center Paper Canvas */}
-          <PaperCanvas
-            spec={spec}
+        {/* Main Workspace Body */}
+        {workspaceMode === 'designer' ? (
+          <LabelDesigner
             metrics={metrics}
-            layout={layout}
-            activePage={activePage}
-            showCutGuides={prefs.showCutGuides}
-            showRulers={prefs.showRulers}
-            zoom={prefs.zoom}
+            canvasBg={prefs.canvasBg}
             assetsById={assetsById}
-            selectedTrayItem={selectedTrayItem}
-            onChangeActivePage={setActivePage}
-            onAddPage={handleAddPage}
-            onDuplicatePage={handleDuplicatePage}
-            onDeletePage={handleDeletePage}
-            onClearPage={handleClearPage}
-            onPlaceItem={handlePlaceItem}
-            onMoveOrSwapSlot={handleMoveOrSwapSlot}
-            onDuplicateNextOpen={handleDuplicateNextOpen}
-            onClearSlot={handleClearSlot}
-            onToggleCutGuides={() =>
-              setPrefs((p) => ({ ...p, showCutGuides: !p.showCutGuides }))
+            savedDesigns={savedLabelDesigns}
+            onChangeCanvasBg={(canvasBg) => setPrefs((p) => ({ ...p, canvasBg }))}
+            onRegisterAssets={handleRegisterAssets}
+            onSaveDesignPreset={(design) =>
+              setSavedLabelDesigns((prev) => [design, ...prev])
             }
-            onToggleRulers={() =>
-              setPrefs((p) => ({ ...p, showRulers: !p.showRulers }))
+            onDeleteDesignPreset={(id) =>
+              setSavedLabelDesigns((prev) => prev.filter((d) => d.id !== id))
             }
-            onChangeZoom={(zoom) => setPrefs((p) => ({ ...p, zoom }))}
+            onBringToTray={handleBringDesignToTray}
           />
-        </div>
+        ) : (
+          <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
+            {/* Left Workbench */}
+            <aside className="w-full lg:w-[360px] xl:w-[384px] h-[44vh] lg:h-full bg-white dark:bg-slate-900 border-b lg:border-b-0 lg:border-r border-zinc-200 dark:border-slate-800 flex flex-col shrink-0">
+              <div className="h-11 px-3 border-b border-zinc-200 dark:border-slate-800 flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setLeftTab('sheet')}
+                  className={`flex-1 h-8 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                    leftTab === 'sheet'
+                      ? 'bg-zinc-100 dark:bg-slate-800 text-zinc-900 dark:text-white'
+                      : 'text-zinc-500 dark:text-slate-400 hover:text-zinc-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  Sheet & Grid
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLeftTab('content')}
+                  className={`flex-1 h-8 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                    leftTab === 'content'
+                      ? 'bg-zinc-100 dark:bg-slate-800 text-zinc-900 dark:text-white'
+                      : 'text-zinc-500 dark:text-slate-400 hover:text-zinc-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  Items & Tray ({tray.length})
+                </button>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto studio-scroll">
+                {leftTab === 'sheet' ? (
+                  <SheetConfigPanel
+                    spec={spec}
+                    metrics={metrics}
+                    savedTemplates={savedTemplates}
+                    onChangeSpec={handleSpecChange}
+                    onSaveTemplate={handleSaveTemplate}
+                    onDeleteTemplate={handleDeleteTemplate}
+                    onImportTemplateJson={handleImportTemplateJson}
+                  />
+                ) : (
+                  <ContentBuilderPanel
+                    spec={spec}
+                    totalPages={layout.length}
+                    activePage={activePage}
+                    tray={tray}
+                    selectedTrayItemId={selectedTrayItemId}
+                    assetsById={assetsById}
+                    onAddItemsToTray={handleAddItemsToTray}
+                    onSelectTrayItem={setSelectedTrayItemId}
+                    onRemoveTrayItem={(id) => {
+                      setTray((prev) => prev.filter((t) => t.id !== id));
+                      if (selectedTrayItemId === id) setSelectedTrayItemId(null);
+                    }}
+                    onClearTray={() => {
+                      setTray([]);
+                      setSelectedTrayItemId(null);
+                    }}
+                    onRegisterAssets={handleRegisterAssets}
+                    onBatchFillFromSlot={handleBatchFillFromSlot}
+                  />
+                )}
+              </div>
+            </aside>
+
+            {/* Center Paper Canvas */}
+            <PaperCanvas
+              spec={spec}
+              metrics={metrics}
+              layout={layout}
+              activePage={activePage}
+              canvasBg={prefs.canvasBg}
+              showCutGuides={prefs.showCutGuides}
+              showRulers={prefs.showRulers}
+              zoom={prefs.zoom}
+              assetsById={assetsById}
+              selectedTrayItem={selectedTrayItem}
+              onChangeActivePage={setActivePage}
+              onChangeCanvasBg={(canvasBg) => setPrefs((p) => ({ ...p, canvasBg }))}
+              onAddPage={handleAddPage}
+              onDuplicatePage={handleDuplicatePage}
+              onDeletePage={handleDeletePage}
+              onClearPage={handleClearPage}
+              onPlaceItem={handlePlaceItem}
+              onMoveOrSwapSlot={handleMoveOrSwapSlot}
+              onDuplicateNextOpen={handleDuplicateNextOpen}
+              onClearSlot={handleClearSlot}
+              onToggleCutGuides={() =>
+                setPrefs((p) => ({ ...p, showCutGuides: !p.showCutGuides }))
+              }
+              onToggleRulers={() =>
+                setPrefs((p) => ({ ...p, showRulers: !p.showRulers }))
+              }
+              onChangeZoom={(zoom) => setPrefs((p) => ({ ...p, zoom }))}
+            />
+          </div>
+        )}
       </div>
+
+      {/* Print Ready Modal (when embedded preview iframe blocks window.print()) */}
+      {showPrintModal && (
+        <div
+          className="print:hidden fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          onClick={() => setShowPrintModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-lg bg-white dark:bg-slate-900 border border-zinc-200 dark:border-slate-700 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base font-bold text-zinc-900 dark:text-white">
+                  Print Sheet at 100% Scale
+                </h2>
+                <p className="text-xs text-zinc-500 dark:text-slate-400 mt-1">
+                  {spec.name} · {metrics.paperWidthMm} × {metrics.paperHeightMm} mm · {layout.length} page(s)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPrintModal(false)}
+                className="p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-zinc-600 dark:text-slate-300 leading-relaxed">
+              Browser preview frames may block direct <code className="font-mono">window.print()</code> calls. For guaranteed 1:1 millimeter accuracy on any printer, export the exact-scale PDF or standalone HTML sheet below, or open the app in a dedicated browser tab.
+            </p>
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPrintModal(false);
+                  void handleDownloadPdf();
+                }}
+                className="w-full h-9 rounded-md bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold flex items-center justify-center gap-2"
+              >
+                <Download className="w-4 h-4" />
+                Download Exact-Millimeter PDF
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPrintModal(false);
+                  void handleDownloadHtml();
+                }}
+                className="w-full h-9 rounded-md border border-zinc-300 dark:border-slate-700 hover:bg-zinc-50 dark:hover:bg-slate-800 text-xs font-medium text-zinc-800 dark:text-slate-100 flex items-center justify-center gap-2"
+              >
+                <FileCode2 className="w-4 h-4" />
+                Download Standalone Printable HTML
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPrintModal(false);
+                  window.print();
+                }}
+                className="w-full h-9 rounded-md border border-zinc-200 dark:border-slate-800 hover:bg-zinc-50 dark:hover:bg-slate-800 text-xs font-medium text-zinc-600 dark:text-slate-300 flex items-center justify-center gap-2"
+              >
+                <Printer className="w-4 h-4" />
+                Retry Native Browser Print
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Exact-Millimeter @media print Sheet Layer */}
       <PrintSheetLayer

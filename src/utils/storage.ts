@@ -1,6 +1,7 @@
 import {
   AssetRecord,
   CellItem,
+  CustomLabelDesign,
   PaperSpec,
   SavedTemplate,
   SheetLayout,
@@ -12,6 +13,7 @@ const LS_KEYS = {
   LAYOUT: 'ogps_sheet_layout_v1',
   TRAY: 'ogps_item_tray_v1',
   TEMPLATES: 'ogps_saved_templates_v1',
+  LABEL_DESIGNS: 'ogps_label_designs_v1',
   PREFS: 'ogps_preferences_v1',
 };
 
@@ -81,6 +83,23 @@ export function loadTemplatesFromLS(): SavedTemplate[] {
   try {
     const raw = localStorage.getItem(LS_KEYS.TEMPLATES);
     return raw ? (JSON.parse(raw) as SavedTemplate[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLabelDesignsToLS(designs: CustomLabelDesign[]): void {
+  try {
+    localStorage.setItem(LS_KEYS.LABEL_DESIGNS, JSON.stringify(designs));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadLabelDesignsFromLS(): CustomLabelDesign[] {
+  try {
+    const raw = localStorage.getItem(LS_KEYS.LABEL_DESIGNS);
+    return raw ? (JSON.parse(raw) as CustomLabelDesign[]) : [];
   } catch {
     return [];
   }

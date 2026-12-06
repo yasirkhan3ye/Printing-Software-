@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AssetRecord, CellItem } from '../types/studio';
+import { getSvgDataUrl } from '../data/labelDesigns';
+import { AssetRecord, CanvasBackground, CellItem } from '../types/studio';
 import { generateBarcodeDataUrl, generateQrDataUrl } from '../utils/generators';
 
 interface CellContentRendererProps {
@@ -10,6 +11,7 @@ interface CellContentRendererProps {
   /** Scale multiplier from mm to px on screen; for print use css mm directly */
   pxPerMm?: number;
   isPrintMode?: boolean;
+  canvasBg?: CanvasBackground;
 }
 
 export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
@@ -19,8 +21,10 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
   assetsById,
   pxPerMm = 3.7795,
   isPrintMode = false,
+  canvasBg = 'white',
 }) => {
   const [qrUrl, setQrUrl] = useState<string>('');
+  const [designQrUrls, setDesignQrUrls] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let active = true;
@@ -32,6 +36,16 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
         .catch(() => {
           if (active) setQrUrl('');
         });
+    } else if (item.type === 'custom_design') {
+      for (const el of item.design.elements) {
+        if (el.kind === 'qr') {
+          generateQrDataUrl(el.payload, 320)
+            .then((url) => {
+              if (active) setDesignQrUrls((prev) => ({ ...prev, [el.id]: url }));
+            })
+            .catch(() => {});
+        }
+      }
     }
     return () => {
       active = false;
@@ -43,7 +57,6 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
     return generateBarcodeDataUrl(item.payload, item.format, item.showText);
   }, [item]);
 
-  // Adaptive font scale based on physical cell height/width in mm
   const minDimMm = Math.min(cellWidthMm, cellHeightMm);
   const scaleFactor = Math.max(0.55, Math.min(1.4, minDimMm / 28));
   const unitFactor = isPrintMode ? 1 : pxPerMm / 3.7795;
@@ -55,12 +68,114 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
     ? { padding: `${padMm}mm` }
     : { padding: `${padMm * pxPerMm}px` };
 
+  const darkSurface = !isPrintMode && canvasBg === 'dark';
+  const surfaceClass = darkSurface ? 'bg-zinc-900 text-zinc-100' : 'bg-white text-zinc-950';
+  const primaryTextClass = darkSurface ? 'text-zinc-100' : 'text-zinc-950';
+  const secondaryTextClass = darkSurface ? 'text-zinc-300' : 'text-zinc-700';
+  const mutedTextClass = darkSurface ? 'text-zinc-400' : 'text-zinc-600';
+
+  if (item.type === 'custom_design') {
+    const d = item.design;
+    return (
+      <div
+        className="relative w-full h-full overflow-hidden box-border"
+        style={{
+          backgroundColor: d.backgroundColor,
+          border:
+            d.borderWidthMm > 0
+              ? isPrintMode
+                ? `${d.borderWidthMm}mm solid ${d.borderColor}`
+                : `${Math.max(1, d.borderWidthMm * pxPerMm)}px solid ${d.borderColor}`
+              : 'none',
+        }}
+      >
+        {d.elements.map((el, idx) => (
+          <div
+            key={el.id}
+            style={{
+              position: 'absolute',
+              left: `${el.x}%`,
+              top: `${el.y}%`,
+              width: `${el.w}%`,
+              height: `${el.h}%`,
+              overflow: 'hidden',
+              zIndex: idx + 1,
+              opacity: el.opacity ?? 1,
+            }}
+          >
+            {el.kind === 'text' && (
+              <div
+                className="w-full h-full flex flex-col justify-center whitespace-pre-wrap leading-tight"
+                style={{
+                  color: el.color,
+                  fontWeight: el.fontWeight === 'bold' ? 700 : 400,
+                  fontFamily:
+                    el.fontFamily === 'mono' ? 'var(--font-mono)' : 'var(--font-sans)',
+                  fontSize: ptToPx(el.fontSizePt),
+                  textAlign: el.align,
+                }}
+              >
+                {el.text}
+              </div>
+            )}
+            {el.kind === 'svg' && (
+              <img
+                src={getSvgDataUrl(el.svgId, el.color)}
+                alt={el.svgId}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-contain"
+              />
+            )}
+            {el.kind === 'image' && assetsById[el.assetId] && (
+              <img
+                src={assetsById[el.assetId].dataUrl}
+                alt={el.label}
+                referrerPolicy="no-referrer"
+                className={`w-full h-full ${el.fit === 'cover' ? 'object-cover' : 'object-contain'}`}
+              />
+            )}
+            {el.kind === 'qr' && designQrUrls[el.id] && (
+              <img
+                src={designQrUrls[el.id]}
+                alt="QR"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-contain bg-white p-0.5"
+              />
+            )}
+            {el.kind === 'barcode' &&
+              (() => {
+                const res = generateBarcodeDataUrl(el.payload, el.format, el.showText);
+                return res.dataUrl ? (
+                  <img
+                    src={res.dataUrl}
+                    alt="Barcode"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-contain bg-white p-0.5"
+                  />
+                ) : null;
+              })()}
+            {el.kind === 'shape' && (
+              <div
+                className="w-full h-full"
+                style={{
+                  backgroundColor: el.fill,
+                  border: el.strokeWidth > 0 ? `${el.strokeWidth}px solid ${el.stroke}` : 'none',
+                  borderRadius: el.shape === 'pill' ? 9999 : 0,
+                }}
+              />
+            )}
+          </div>
+        ))}
+      </div>
+    );
+  }
+
   if (item.type === 'qr') {
     const isWide = cellWidthMm >= cellHeightMm * 1.35;
     const hasText = Boolean(item.line1 || item.line2 || item.line3 || item.showPayload);
     return (
       <div
-        className={`w-full h-full flex ${isWide ? 'flex-row items-center gap-2' : 'flex-col items-center justify-center gap-1'} bg-white text-zinc-950 overflow-hidden box-border`}
+        className={`w-full h-full flex ${isWide ? 'flex-row items-center gap-2' : 'flex-col items-center justify-center gap-1'} ${surfaceClass} overflow-hidden box-border`}
         style={paddingStyle}
       >
         {qrUrl ? (
@@ -68,7 +183,7 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
             src={qrUrl}
             alt="QR code"
             referrerPolicy="no-referrer"
-            className="shrink-0 object-contain"
+            className={`shrink-0 object-contain ${darkSurface ? 'bg-white p-0.5 rounded-xs' : ''}`}
             style={
               isWide
                 ? { height: '86%', aspectRatio: '1 / 1', maxWidth: hasText ? '46%' : '86%' }
@@ -86,7 +201,7 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
           >
             {item.line1 && (
               <div
-                className="font-bold text-zinc-950 leading-tight truncate w-full"
+                className={`font-bold ${primaryTextClass} leading-tight truncate w-full`}
                 style={{ fontSize: ptToPx(8.5) }}
               >
                 {item.line1}
@@ -94,7 +209,7 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
             )}
             {item.line2 && (
               <div
-                className="text-zinc-700 leading-tight truncate w-full mt-0.5"
+                className={`${secondaryTextClass} leading-tight truncate w-full mt-0.5`}
                 style={{ fontSize: ptToPx(7) }}
               >
                 {item.line2}
@@ -102,7 +217,7 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
             )}
             {item.line3 && (
               <div
-                className="font-mono tabular-nums text-zinc-600 leading-tight truncate w-full mt-0.5"
+                className={`font-mono tabular-nums ${mutedTextClass} leading-tight truncate w-full mt-0.5`}
                 style={{ fontSize: ptToPx(6.5) }}
               >
                 {item.line3}
@@ -110,7 +225,7 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
             )}
             {item.showPayload && (
               <div
-                className="font-mono text-zinc-500 leading-tight truncate w-full mt-0.5"
+                className={`font-mono ${mutedTextClass} leading-tight truncate w-full mt-0.5`}
                 style={{ fontSize: ptToPx(5.5) }}
               >
                 {item.payload}
@@ -125,14 +240,14 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
   if (item.type === 'barcode') {
     return (
       <div
-        className="w-full h-full flex flex-col items-center justify-center bg-white text-zinc-950 overflow-hidden box-border"
+        className={`w-full h-full flex flex-col items-center justify-center ${surfaceClass} overflow-hidden box-border`}
         style={paddingStyle}
       >
         {(item.line1 || item.line2) && (
           <div className="w-full text-center mb-0.5 min-w-0">
             {item.line1 && (
               <div
-                className="font-semibold text-zinc-950 leading-tight truncate"
+                className={`font-semibold ${primaryTextClass} leading-tight truncate`}
                 style={{ fontSize: ptToPx(8) }}
               >
                 {item.line1}
@@ -140,7 +255,7 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
             )}
             {item.line2 && (
               <div
-                className="text-zinc-600 leading-tight truncate"
+                className={`${mutedTextClass} leading-tight truncate`}
                 style={{ fontSize: ptToPx(6.5) }}
               >
                 {item.line2}
@@ -153,7 +268,7 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
             src={barcodeResult.dataUrl}
             alt={`Barcode ${item.payload}`}
             referrerPolicy="no-referrer"
-            className="max-w-full flex-1 min-h-0 object-contain"
+            className={`max-w-full flex-1 min-h-0 object-contain ${darkSurface ? 'bg-white px-1 rounded-xs' : ''}`}
           />
         ) : (
           <div
@@ -171,7 +286,9 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
     const isWide = cellWidthMm >= cellHeightMm * 1.2;
     return (
       <div
-        className={`w-full h-full flex ${isWide ? 'flex-row' : 'flex-col'} bg-white text-zinc-950 overflow-hidden box-border border border-zinc-300`}
+        className={`w-full h-full flex ${isWide ? 'flex-row' : 'flex-col'} ${surfaceClass} overflow-hidden box-border border ${
+          darkSurface ? 'border-zinc-700' : 'border-zinc-300'
+        }`}
       >
         <div
           className="flex-1 min-w-0 min-h-0 flex flex-col justify-between"
@@ -179,26 +296,30 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
         >
           <div className="min-w-0">
             <div
-              className="font-bold text-zinc-950 leading-tight truncate"
+              className={`font-bold ${primaryTextClass} leading-tight truncate`}
               style={{ fontSize: ptToPx(9.5) }}
             >
               {item.title || 'Event Pass'}
             </div>
             {item.subtitle && (
               <div
-                className="text-zinc-600 leading-tight truncate mt-0.5"
+                className={`${mutedTextClass} leading-tight truncate mt-0.5`}
                 style={{ fontSize: ptToPx(7) }}
               >
                 {item.subtitle}
               </div>
             )}
           </div>
-          <div className="flex items-baseline justify-between gap-2 pt-1 border-t border-zinc-200">
-            <span className="text-zinc-500 font-medium" style={{ fontSize: ptToPx(6) }}>
+          <div
+            className={`flex items-baseline justify-between gap-2 pt-1 border-t ${
+              darkSurface ? 'border-zinc-700' : 'border-zinc-200'
+            }`}
+          >
+            <span className={`${mutedTextClass} font-medium`} style={{ fontSize: ptToPx(6) }}>
               NO.
             </span>
             <span
-              className="font-mono font-bold tabular-nums text-zinc-950 tracking-tight"
+              className={`font-mono font-bold tabular-nums ${primaryTextClass} tracking-tight`}
               style={{ fontSize: ptToPx(9) }}
             >
               {item.serialText}
@@ -210,19 +331,23 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
           <div
             className={`${
               isWide
-                ? 'w-[28%] border-l border-dashed border-zinc-400 flex-col'
-                : 'h-[28%] border-t border-dashed border-zinc-400 flex-row'
-            } flex items-center justify-center bg-zinc-50/70 shrink-0 px-1.5 py-1 gap-1`}
+                ? 'w-[28%] border-l border-dashed flex-col'
+                : 'h-[28%] border-t border-dashed flex-row'
+            } flex items-center justify-center shrink-0 px-1.5 py-1 gap-1 ${
+              darkSurface
+                ? 'border-zinc-600 bg-zinc-800/80'
+                : 'border-zinc-400 bg-zinc-50/70'
+            }`}
           >
             <span
-              className="font-mono font-semibold tabular-nums text-zinc-800 truncate"
+              className={`font-mono font-semibold tabular-nums ${primaryTextClass} truncate`}
               style={{ fontSize: ptToPx(7.5) }}
             >
               {item.serialText}
             </span>
             {item.stubNote && (
               <span
-                className="text-zinc-500 truncate text-center"
+                className={`${mutedTextClass} truncate text-center`}
                 style={{ fontSize: ptToPx(5.5) }}
               >
                 {item.stubNote}
@@ -246,12 +371,12 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
 
     return (
       <div
-        className={`w-full h-full flex flex-col justify-center ${alignClass} bg-white text-zinc-950 overflow-hidden box-border`}
+        className={`w-full h-full flex flex-col justify-center ${alignClass} ${surfaceClass} overflow-hidden box-border`}
         style={paddingStyle}
       >
         {item.header && (
           <div
-            className="font-bold text-zinc-950 leading-tight w-full break-words"
+            className={`font-bold ${primaryTextClass} leading-tight w-full break-words`}
             style={{ fontSize: ptToPx(sizeBase + 1.5) }}
           >
             {item.header}
@@ -260,7 +385,7 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
         {item.bodyLines.map((line, i) => (
           <div
             key={i}
-            className="text-zinc-700 leading-snug w-full break-words mt-0.5"
+            className={`${secondaryTextClass} leading-snug w-full break-words mt-0.5`}
             style={{ fontSize: ptToPx(sizeBase) }}
           >
             {line}
@@ -274,7 +399,7 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
   const asset = assetsById[item.assetId];
   return (
     <div
-      className="w-full h-full flex flex-col items-center justify-center bg-white text-zinc-950 overflow-hidden box-border"
+      className={`w-full h-full flex flex-col items-center justify-center ${surfaceClass} overflow-hidden box-border`}
       style={item.fit === 'cover' ? undefined : paddingStyle}
     >
       {asset ? (
@@ -296,7 +421,7 @@ export const CellContentRenderer: React.FC<CellContentRendererProps> = ({
       )}
       {item.caption && (
         <div
-          className="w-full text-center font-medium text-zinc-800 truncate px-1 pt-0.5 shrink-0"
+          className={`w-full text-center font-medium ${secondaryTextClass} truncate px-1 pt-0.5 shrink-0`}
           style={{ fontSize: ptToPx(6.5) }}
         >
           {item.caption}

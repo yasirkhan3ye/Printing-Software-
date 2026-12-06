@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { getSvgDataUrl } from '../data/labelDesigns';
 import {
   AssetRecord,
   CellItem,
@@ -25,26 +26,18 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
-async function resolveItemGraphicDataUrl(
-  item: CellItem,
-  assetsById: Record<string, AssetRecord>
-): Promise<{ dataUrl: string; width: number; height: number } | null> {
-  if (item.type === 'qr') {
-    const dataUrl = await generateQrDataUrl(item.payload, 420);
-    return { dataUrl, width: 420, height: 420 };
-  }
-  if (item.type === 'barcode') {
-    const res = generateBarcodeDataUrl(item.payload, item.format, item.showText);
-    if (!res.dataUrl) return null;
-    const dims = await getImageDims(res.dataUrl);
-    return { dataUrl: res.dataUrl, width: dims.width, height: dims.height };
-  }
-  if (item.type === 'image' || item.type === 'pdf_page') {
-    const asset = assetsById[item.assetId];
-    if (!asset) return null;
-    return { dataUrl: asset.dataUrl, width: asset.width, height: asset.height };
-  }
-  return null;
+function triggerBrowserDownload(blob: Blob, filename: string): string {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    document.body.removeChild(a);
+  }, 150);
+  return url;
 }
 
 function getImageDims(dataUrl: string): Promise<{ width: number; height: number }> {
@@ -57,10 +50,95 @@ function getImageDims(dataUrl: string): Promise<{ width: number; height: number 
 }
 
 /**
+ * Ensures any SVG or WebP dataURL is rasterized to PNG so jsPDF.addImage never throws.
+ */
+async function ensureRasterPngDataUrl(
+  dataUrl: string,
+  targetSize = 480
+): Promise<{ dataUrl: string; width: number; height: number; format: 'PNG' | 'JPEG' }> {
+  if (dataUrl.startsWith('data:image/jpeg') || dataUrl.startsWith('data:image/jpg')) {
+    const dims = await getImageDims(dataUrl);
+    return { dataUrl, width: dims.width, height: dims.height, format: 'JPEG' };
+  }
+  if (dataUrl.startsWith('data:image/png')) {
+    const dims = await getImageDims(dataUrl);
+    return { dataUrl, width: dims.width, height: dims.height, format: 'PNG' };
+  }
+
+  // Convert SVG or WebP to PNG on offscreen canvas
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth || targetSize;
+      const h = img.naturalHeight || targetSize;
+      const scale = Math.max(1, targetSize / Math.max(w, h));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(w * scale);
+      canvas.height = Math.round(h * scale);
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve({
+          dataUrl: canvas.toDataURL('image/png'),
+          width: canvas.width,
+          height: canvas.height,
+          format: 'PNG',
+        });
+      } else {
+        resolve({ dataUrl, width: w, height: h, format: 'PNG' });
+      }
+    };
+    img.onerror = () => resolve({ dataUrl, width: targetSize, height: targetSize, format: 'PNG' });
+    img.src = dataUrl;
+  });
+}
+
+async function resolveItemGraphicDataUrl(
+  item: CellItem,
+  assetsById: Record<string, AssetRecord>
+): Promise<{ dataUrl: string; width: number; height: number; format: 'PNG' | 'JPEG' } | null> {
+  if (item.type === 'qr') {
+    const dataUrl = await generateQrDataUrl(item.payload, 420);
+    return { dataUrl, width: 420, height: 420, format: 'PNG' };
+  }
+  if (item.type === 'barcode') {
+    const res = generateBarcodeDataUrl(item.payload, item.format, item.showText);
+    if (!res.dataUrl) return null;
+    const dims = await getImageDims(res.dataUrl);
+    return { dataUrl: res.dataUrl, width: dims.width, height: dims.height, format: 'PNG' };
+  }
+  if (item.type === 'image' || item.type === 'pdf_page') {
+    const asset = assetsById[item.assetId];
+    if (!asset) return null;
+    return ensureRasterPngDataUrl(asset.dataUrl, 640);
+  }
+  return null;
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '').trim();
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16) || 0;
+    const g = parseInt(clean[1] + clean[1], 16) || 0;
+    const b = parseInt(clean[2] + clean[2], 16) || 0;
+    return [r, g, b];
+  }
+  if (clean.length === 6) {
+    const r = parseInt(clean.slice(0, 2), 16) || 0;
+    const g = parseInt(clean.slice(2, 4), 16) || 0;
+    const b = parseInt(clean.slice(4, 6), 16) || 0;
+    return [r, g, b];
+  }
+  return [24, 24, 27];
+}
+
+/**
  * Generates an exact-millimeter PDF at 100% physical scale.
  * Empty/null slots output zero ink and zero borders.
  */
-export async function downloadExactPdf(opts: ExportOptions): Promise<void> {
+export async function downloadExactPdf(
+  opts: ExportOptions
+): Promise<{ blobUrl: string; filename: string }> {
   const { spec, metrics, layout, assetsById, showCutGuides } = opts;
   const w = metrics.paperWidthMm;
   const h = metrics.paperHeightMm;
@@ -74,11 +152,45 @@ export async function downloadExactPdf(opts: ExportOptions): Promise<void> {
   });
 
   // Pre-resolve unique graphic data URLs for speed
-  const graphicCache = new Map<string, { dataUrl: string; width: number; height: number } | null>();
+  const graphicCache = new Map<
+    string,
+    { dataUrl: string; width: number; height: number; format: 'PNG' | 'JPEG' } | null
+  >();
+  const customElGraphicCache = new Map<
+    string,
+    { dataUrl: string; width: number; height: number; format: 'PNG' | 'JPEG' } | null
+  >();
+
   for (const page of layout) {
     for (const cell of page) {
       if (!cell) continue;
-      if (!graphicCache.has(cell.id)) {
+      if (cell.type === 'custom_design') {
+        for (const el of cell.design.elements) {
+          const cacheKey = `${el.id}__${el.kind === 'svg' ? `${el.svgId}_${el.color}` : el.kind === 'qr' ? el.payload : el.kind === 'barcode' ? `${el.format}_${el.payload}` : el.kind === 'image' ? el.assetId : ''}`;
+          if (customElGraphicCache.has(cacheKey)) continue;
+          if (el.kind === 'svg') {
+            const svgUrl = getSvgDataUrl(el.svgId, el.color);
+            customElGraphicCache.set(cacheKey, await ensureRasterPngDataUrl(svgUrl, 360));
+          } else if (el.kind === 'qr') {
+            const url = await generateQrDataUrl(el.payload, 360);
+            customElGraphicCache.set(cacheKey, { dataUrl: url, width: 360, height: 360, format: 'PNG' });
+          } else if (el.kind === 'barcode') {
+            const res = generateBarcodeDataUrl(el.payload, el.format, el.showText);
+            if (res.dataUrl) {
+              const dims = await getImageDims(res.dataUrl);
+              customElGraphicCache.set(cacheKey, { ...dims, dataUrl: res.dataUrl, format: 'PNG' });
+            } else {
+              customElGraphicCache.set(cacheKey, null);
+            }
+          } else if (el.kind === 'image') {
+            const asset = assetsById[el.assetId];
+            customElGraphicCache.set(
+              cacheKey,
+              asset ? await ensureRasterPngDataUrl(asset.dataUrl, 540) : null
+            );
+          }
+        }
+      } else if (!graphicCache.has(cell.id)) {
         const g = await resolveItemGraphicDataUrl(cell, assetsById);
         graphicCache.set(cell.id, g);
       }
@@ -103,7 +215,6 @@ export async function downloadExactPdf(opts: ExportOptions): Promise<void> {
       const pad = Math.max(1.2, Math.min(3.5, Math.min(cw, ch) * 0.08));
       const scaleFactor = Math.max(0.55, Math.min(1.4, Math.min(cw, ch) / 28));
 
-      // Clip cell bounds
       doc.saveGraphicsState();
 
       if (showCutGuides) {
@@ -114,7 +225,85 @@ export async function downloadExactPdf(opts: ExportOptions): Promise<void> {
         doc.setLineDashPattern([], 0);
       }
 
-      if (cell.type === 'qr') {
+      if (cell.type === 'custom_design') {
+        const d = cell.design;
+        const [bgR, bgG, bgB] = hexToRgb(d.backgroundColor);
+        doc.setFillColor(bgR, bgG, bgB);
+        doc.rect(xMm, yMm, cw, ch, 'F');
+
+        if (d.borderWidthMm > 0) {
+          const [bdR, bdG, bdB] = hexToRgb(d.borderColor);
+          doc.setDrawColor(bdR, bdG, bdB);
+          doc.setLineWidth(d.borderWidthMm);
+          doc.rect(xMm, yMm, cw, ch, 'S');
+        }
+
+        for (const el of d.elements) {
+          const ex = xMm + (el.x / 100) * cw;
+          const ey = yMm + (el.y / 100) * ch;
+          const ew = (el.w / 100) * cw;
+          const eh = (el.h / 100) * ch;
+          const elOpacity = el.opacity ?? 1;
+
+          doc.saveGraphicsState();
+          if (elOpacity < 0.999) {
+            doc.setGState(doc.GState({ opacity: elOpacity, 'stroke-opacity': elOpacity }));
+          }
+
+          if (el.kind === 'shape') {
+            if (el.fill && el.fill !== 'transparent') {
+              const [fr, fg, fb] = hexToRgb(el.fill);
+              doc.setFillColor(fr, fg, fb);
+              doc.rect(ex, ey, ew, eh, 'F');
+            }
+          } else if (el.kind === 'text') {
+            const [tr, tg, tb] = hexToRgb(el.color);
+            doc.setTextColor(tr, tg, tb);
+            doc.setFont(
+              el.fontFamily === 'mono' ? 'courier' : 'helvetica',
+              el.fontWeight === 'bold' ? 'bold' : 'normal'
+            );
+            doc.setFontSize(el.fontSizePt * scaleFactor);
+            const lines = el.text.split(/\r?\n/);
+            const step = el.fontSizePt * 0.42 * scaleFactor;
+            const totalH = lines.length * step;
+            let ty = ey + Math.max(step * 0.8, (eh - totalH) / 2 + step * 0.8);
+            const anchorX =
+              el.align === 'center' ? ex + ew / 2 : el.align === 'right' ? ex + ew : ex;
+            for (const l of lines) {
+              if (ty > ey + eh + 1) break;
+              doc.text(l, anchorX, ty, { align: el.align, maxWidth: Math.max(2, ew) });
+              ty += step;
+            }
+          } else {
+            const cacheKey = `${el.id}__${el.kind === 'svg' ? `${el.svgId}_${el.color}` : el.kind === 'qr' ? el.payload : el.kind === 'barcode' ? `${el.format}_${el.payload}` : el.kind === 'image' ? el.assetId : ''}`;
+            const g = customElGraphicCache.get(cacheKey);
+            if (g?.dataUrl) {
+              if (el.kind === 'qr' || el.kind === 'barcode') {
+                doc.setFillColor(255, 255, 255);
+                doc.rect(ex, ey, ew, eh, 'F');
+              }
+              const ratio = g.width / Math.max(1, g.height);
+              let dw = ew;
+              let dh = dw / ratio;
+              if (dh > eh) {
+                dh = eh;
+                dw = dh * ratio;
+              }
+              doc.addImage(
+                g.dataUrl,
+                g.format,
+                ex + (ew - dw) / 2,
+                ey + (eh - dh) / 2,
+                dw,
+                dh
+              );
+            }
+          }
+
+          doc.restoreGraphicsState();
+        }
+      } else if (cell.type === 'qr') {
         const graphic = graphicCache.get(cell.id);
         const isWide = cw >= ch * 1.35;
         const hasText = Boolean(cell.line1 || cell.line2 || cell.line3 || cell.showPayload);
@@ -124,7 +313,7 @@ export async function downloadExactPdf(opts: ExportOptions): Promise<void> {
             const qrSize = Math.min(ch - pad * 2, hasText ? (cw - pad * 2) * 0.45 : cw - pad * 2);
             const qrX = xMm + pad;
             const qrY = yMm + (ch - qrSize) / 2;
-            doc.addImage(graphic.dataUrl, 'PNG', qrX, qrY, qrSize, qrSize);
+            doc.addImage(graphic.dataUrl, graphic.format, qrX, qrY, qrSize, qrSize);
 
             if (hasText) {
               const tx = qrX + qrSize + 2;
@@ -165,7 +354,7 @@ export async function downloadExactPdf(opts: ExportOptions): Promise<void> {
             const qrSize = Math.min(cw - pad * 2, availH);
             const qrX = xMm + (cw - qrSize) / 2;
             const qrY = hasText ? yMm + pad : yMm + (ch - qrSize) / 2;
-            doc.addImage(graphic.dataUrl, 'PNG', qrX, qrY, qrSize, qrSize);
+            doc.addImage(graphic.dataUrl, graphic.format, qrX, qrY, qrSize, qrSize);
 
             if (hasText) {
               const cx = xMm + cw / 2;
@@ -227,7 +416,7 @@ export async function downloadExactPdf(opts: ExportOptions): Promise<void> {
           }
           const bx = xMm + (cw - drawW) / 2;
           const by = topOffset + (availH - drawH) / 2;
-          doc.addImage(graphic.dataUrl, 'PNG', bx, by, drawW, drawH);
+          doc.addImage(graphic.dataUrl, graphic.format, bx, by, drawW, drawH);
         }
       } else if (cell.type === 'ticket') {
         const isWide = cw >= ch * 1.2;
@@ -255,7 +444,6 @@ export async function downloadExactPdf(opts: ExportOptions): Promise<void> {
           });
         }
 
-        // Serial footer
         doc.setDrawColor(228, 228, 231);
         doc.setLineWidth(0.15);
         doc.line(xMm + pad, yMm + mainH - pad - 4.2 * scaleFactor, xMm + mainW - pad, yMm + mainH - pad - 4.2 * scaleFactor);
@@ -354,24 +542,13 @@ export async function downloadExactPdf(opts: ExportOptions): Promise<void> {
           const ratio = graphic.width / Math.max(1, graphic.height);
           let drawW = availW;
           let drawH = drawW / ratio;
-          if (cell.fit === 'contain') {
-            if (drawH > availH) {
-              drawH = availH;
-              drawW = drawH * ratio;
-            }
-          } else {
-            if (drawH < availH) {
-              drawH = availH;
-              drawW = drawH * ratio;
-            }
-            // Clamp to box for jsPDF simplicity without clipping path
-            if (drawW > availW) drawW = availW;
-            if (drawH > availH) drawH = availH;
+          if (drawH > availH) {
+            drawH = availH;
+            drawW = drawH * ratio;
           }
           const ix = xMm + imgPad + (availW - drawW) / 2;
           const iy = yMm + imgPad + (availH - drawH) / 2;
-          const format = graphic.dataUrl.includes('image/jpeg') ? 'JPEG' : 'PNG';
-          doc.addImage(graphic.dataUrl, format, ix, iy, drawW, drawH);
+          doc.addImage(graphic.dataUrl, graphic.format, ix, iy, drawW, drawH);
         }
 
         if (cell.caption) {
@@ -393,14 +570,16 @@ export async function downloadExactPdf(opts: ExportOptions): Promise<void> {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
-  doc.save(`${safeName}-${metrics.paperWidthMm}x${metrics.paperHeightMm}mm.pdf`);
+  const filename = `${safeName}-${metrics.paperWidthMm}x${metrics.paperHeightMm}mm.pdf`;
+  const pdfBlob = doc.output('blob');
+  const blobUrl = triggerBrowserDownload(pdfBlob, filename);
+  return { blobUrl, filename };
 }
 
 /**
- * Generates a self-contained offline printable HTML file that anyone in the office
- * can open in Chrome, Edge, or Safari and print at exact 100% millimeter scale.
+ * Generates a self-contained offline printable HTML file.
  */
-export async function downloadStandaloneHtml(opts: ExportOptions): Promise<void> {
+export async function downloadStandaloneHtml(opts: ExportOptions): Promise<{ blobUrl: string; filename: string }> {
   const { spec, metrics, layout, assetsById, showCutGuides } = opts;
   const w = metrics.paperWidthMm;
   const h = metrics.paperHeightMm;
@@ -425,7 +604,36 @@ export async function downloadStandaloneHtml(opts: ExportOptions): Promise<void>
       const pt = (v: number) => `${(v * scaleFactor).toFixed(2)}pt`;
 
       let inner = '';
-      if (cell.type === 'qr') {
+      if (cell.type === 'custom_design') {
+        const d = cell.design;
+        const elHtml: string[] = [];
+        for (let idx = 0; idx < d.elements.length; idx++) {
+          const el = d.elements[idx];
+          const box = `position:absolute;left:${el.x}%;top:${el.y}%;width:${el.w}%;height:${el.h}%;overflow:hidden;z-index:${idx + 1};opacity:${el.opacity ?? 1};`;
+          if (el.kind === 'text') {
+            elHtml.push(
+              `<div style="${box}display:flex;flex-direction:column;justify-content:center;color:${el.color};font-weight:${el.fontWeight};font-family:${el.fontFamily === 'mono' ? 'monospace' : 'sans-serif'};font-size:${pt(el.fontSizePt)};text-align:${el.align};white-space:pre-wrap;line-height:1.15;">${escapeHtml(el.text)}</div>`
+            );
+          } else if (el.kind === 'svg') {
+            elHtml.push(`<img src="${getSvgDataUrl(el.svgId, el.color)}" style="${box}object-fit:contain;" />`);
+          } else if (el.kind === 'image' && assetsById[el.assetId]) {
+            elHtml.push(`<img src="${assetsById[el.assetId].dataUrl}" style="${box}object-fit:${el.fit};" />`);
+          } else if (el.kind === 'qr') {
+            const qUrl = await generateQrDataUrl(el.payload, 360);
+            elHtml.push(`<img src="${qUrl}" style="${box}object-fit:contain;background:#fff;padding:0.5mm;" />`);
+          } else if (el.kind === 'barcode') {
+            const bRes = generateBarcodeDataUrl(el.payload, el.format, el.showText);
+            if (bRes.dataUrl) {
+              elHtml.push(`<img src="${bRes.dataUrl}" style="${box}object-fit:contain;background:#fff;padding:0.5mm;" />`);
+            }
+          } else if (el.kind === 'shape') {
+            elHtml.push(
+              `<div style="${box}background:${el.fill};border-radius:${el.shape === 'pill' ? '9999px' : '0'};"></div>`
+            );
+          }
+        }
+        inner = `<div style="position:relative;width:100%;height:100%;background:${d.backgroundColor};border:${d.borderWidthMm > 0 ? `${d.borderWidthMm}mm solid ${d.borderColor}` : 'none'};box-sizing:border-box;overflow:hidden;">${elHtml.join('')}</div>`;
+      } else if (cell.type === 'qr') {
         const g = await resolveItemGraphicDataUrl(cell, assetsById);
         const isWide = cw >= ch * 1.35;
         const hasText = Boolean(cell.line1 || cell.line2 || cell.line3 || cell.showPayload);
@@ -493,9 +701,7 @@ export async function downloadStandaloneHtml(opts: ExportOptions): Promise<void>
       );
     }
 
-    pagesHtml.push(
-      `<section class="sheet">${cellsHtml.join('\n')}</section>`
-    );
+    pagesHtml.push(`<section class="sheet">${cellsHtml.join('\n')}</section>`);
   }
 
   const html = `<!doctype html>
@@ -564,16 +770,13 @@ export async function downloadStandaloneHtml(opts: ExportOptions): Promise<void>
 </html>`;
 
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
   const safeName = (spec.name || 'office-grid-sheet')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
-  a.href = url;
-  a.download = `${safeName}-printable.html`;
-  a.click();
-  URL.revokeObjectURL(url);
+  const filename = `${safeName}-printable.html`;
+  const blobUrl = triggerBrowserDownload(blob, filename);
+  return { blobUrl, filename };
 }
 
 /**
@@ -584,7 +787,6 @@ export async function downloadPagePng(
 ): Promise<void> {
   const { spec, metrics, layout, assetsById, showCutGuides, pageIndex } = opts;
   const page = layout[pageIndex] || [];
-  // Render at ~6 px/mm (152 DPI) for crisp readable preview PNG
   const pxPerMm = 6;
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(metrics.paperWidthMm * pxPerMm);
@@ -613,6 +815,52 @@ export async function downloadPagePng(
       ctx.setLineDash([4, 4]);
       ctx.strokeRect(x, y, cw, ch);
       ctx.restore();
+    }
+
+    if (cell.type === 'custom_design') {
+      const d = cell.design;
+      ctx.fillStyle = d.backgroundColor;
+      ctx.fillRect(x, y, cw, ch);
+      if (d.borderWidthMm > 0) {
+        ctx.strokeStyle = d.borderColor;
+        ctx.lineWidth = d.borderWidthMm * pxPerMm;
+        ctx.strokeRect(x, y, cw, ch);
+      }
+      for (const el of d.elements) {
+        const ex = x + (el.x / 100) * cw;
+        const ey = y + (el.y / 100) * ch;
+        const ew = (el.w / 100) * cw;
+        const eh = (el.h / 100) * ch;
+        ctx.save();
+        ctx.globalAlpha = el.opacity ?? 1;
+        if (el.kind === 'shape' && el.fill !== 'transparent') {
+          ctx.fillStyle = el.fill;
+          ctx.fillRect(ex, ey, ew, eh);
+        } else if (el.kind === 'text') {
+          ctx.fillStyle = el.color;
+          ctx.textAlign = el.align;
+          const ax = el.align === 'center' ? ex + ew / 2 : el.align === 'right' ? ex + ew : ex;
+          ctx.font = `${el.fontWeight} ${Math.round(el.fontSizePt * 1.8)}px sans-serif`;
+          ctx.fillText(el.text.split('\n')[0] || '', ax, ey + eh / 2, ew);
+        } else {
+          let src: string | null = null;
+          if (el.kind === 'svg') src = getSvgDataUrl(el.svgId, el.color);
+          else if (el.kind === 'qr') src = await generateQrDataUrl(el.payload, 320);
+          else if (el.kind === 'barcode') src = generateBarcodeDataUrl(el.payload, el.format, el.showText).dataUrl || null;
+          else if (el.kind === 'image') src = assetsById[el.assetId]?.dataUrl || null;
+          if (src) {
+            const img = await new Promise<HTMLImageElement | null>((resolve) => {
+              const im = new Image();
+              im.onload = () => resolve(im);
+              im.onerror = () => resolve(null);
+              im.src = src!;
+            });
+            if (img) ctx.drawImage(img, ex, ey, ew, eh);
+          }
+        }
+        ctx.restore();
+      }
+      continue;
     }
 
     const pad = Math.max(6, Math.min(18, Math.min(cw, ch) * 0.08));
@@ -661,9 +909,9 @@ export async function downloadPagePng(
     ctx.restore();
   }
 
-  const url = canvas.toDataURL('image/png');
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `sheet-page-${pageIndex + 1}.png`;
-  a.click();
+  canvas.toBlob((blob) => {
+    if (blob) {
+      triggerBrowserDownload(blob, `sheet-page-${pageIndex + 1}.png`);
+    }
+  }, 'image/png');
 }

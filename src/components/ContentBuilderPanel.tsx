@@ -327,6 +327,12 @@ export const ContentBuilderPanel: React.FC<ContentBuilderPanelProps> = ({
           title: `${item.fileName} (p.${item.pageNumber})`,
           subtitle: `Page ${item.pageNumber} of ${item.totalPages}`,
         };
+      case 'custom_design':
+        return {
+          kind: 'Design',
+          title: item.design.name,
+          subtitle: `${item.design.elements.length} layers`,
+        };
     }
   };
 

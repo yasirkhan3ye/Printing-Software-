@@ -49,6 +49,7 @@ export const SheetConfigPanel: React.FC<SheetConfigPanelProps> = ({
 }) => {
   const [templateName, setTemplateName] = useState('');
   const [saveFeedback, setSaveFeedback] = useState(false);
+  const [fitFeedback, setFitFeedback] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -152,11 +153,19 @@ export const SheetConfigPanel: React.FC<SheetConfigPanelProps> = ({
   };
 
   const applyMaxFitCounts = () => {
+    const alreadyMax =
+      spec.rows === metrics.maxFitRows && spec.cols === metrics.maxFitCols;
     onChangeSpec({
       ...spec,
       cols: metrics.maxFitCols,
       rows: metrics.maxFitRows,
     });
+    setFitFeedback(
+      alreadyMax
+        ? `Already at max fit (${metrics.maxFitRows} × ${metrics.maxFitCols})`
+        : `Fitted to ${metrics.maxFitRows} × ${metrics.maxFitCols}`
+    );
+    setTimeout(() => setFitFeedback(null), 2000);
   };
 
   const handleSaveTemplateSubmit = (e: React.FormEvent) => {
@@ -476,8 +485,12 @@ export const SheetConfigPanel: React.FC<SheetConfigPanelProps> = ({
               onClick={applyMaxFitCounts}
               className="w-full py-1.5 px-2.5 rounded-md border border-zinc-300 dark:border-slate-700 bg-zinc-50 dark:bg-slate-800/80 hover:bg-zinc-100 dark:hover:bg-slate-800 text-xs font-medium text-zinc-700 dark:text-slate-200 flex items-center justify-center gap-1.5 transition-colors"
             >
-              <Maximize2 className="w-3.5 h-3.5 text-orange-600" />
-              Auto-Fit Max Grid ({metrics.maxFitRows} × {metrics.maxFitCols})
+              {fitFeedback ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5 text-orange-600" />
+              )}
+              {fitFeedback || `Auto-Fit Max Grid (${metrics.maxFitRows} × ${metrics.maxFitCols})`}
             </button>
           </div>
         ) : (

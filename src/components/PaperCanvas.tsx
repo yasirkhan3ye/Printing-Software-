@@ -4,14 +4,17 @@ import {
   ChevronRight,
   CopyPlus,
   Eraser,
+  Moon,
   Plus,
   Ruler,
   Scissors,
+  Sun,
   Trash2,
   X,
 } from 'lucide-react';
 import {
   AssetRecord,
+  CanvasBackground,
   CellItem,
   GridMetrics,
   PaperSpec,
@@ -25,12 +28,14 @@ interface PaperCanvasProps {
   metrics: GridMetrics;
   layout: SheetLayout;
   activePage: number;
+  canvasBg: CanvasBackground;
   showCutGuides: boolean;
   showRulers: boolean;
   zoom: number; // 0 = auto-fit
   assetsById: Record<string, AssetRecord>;
   selectedTrayItem: CellItem | null;
   onChangeActivePage: (page: number) => void;
+  onChangeCanvasBg: (bg: CanvasBackground) => void;
   onAddPage: () => void;
   onDuplicatePage: () => void;
   onDeletePage: (pageIndex: number) => void;
@@ -54,12 +59,14 @@ export const PaperCanvas: React.FC<PaperCanvasProps> = ({
   metrics,
   layout,
   activePage,
+  canvasBg,
   showCutGuides,
   showRulers,
   zoom,
   assetsById,
   selectedTrayItem,
   onChangeActivePage,
+  onChangeCanvasBg,
   onAddPage,
   onDuplicatePage,
   onDeletePage,
@@ -263,8 +270,37 @@ export const PaperCanvas: React.FC<PaperCanvasProps> = ({
           </div>
         </div>
 
-        {/* Right: Guides, Rulers, Zoom & Clear */}
+        {/* Right: Canvas BG, Guides, Rulers, Zoom & Clear */}
         <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center p-0.5 rounded bg-zinc-100 dark:bg-slate-800 border border-zinc-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => onChangeCanvasBg('dark')}
+              title="Work on dark canvas"
+              className={`px-2 py-0.5 rounded text-xs font-medium flex items-center gap-1 whitespace-nowrap ${
+                canvasBg === 'dark'
+                  ? 'bg-zinc-900 text-white shadow-xs'
+                  : 'text-zinc-600 dark:text-slate-400 hover:text-zinc-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Moon className="w-3 h-3" />
+              Dark
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeCanvasBg('white')}
+              title="Work on white canvas"
+              className={`px-2 py-0.5 rounded text-xs font-medium flex items-center gap-1 whitespace-nowrap ${
+                canvasBg === 'white'
+                  ? 'bg-white text-zinc-900 shadow-xs'
+                  : 'text-zinc-600 dark:text-slate-400 hover:text-zinc-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Sun className="w-3 h-3" />
+              White
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={onToggleCutGuides}
@@ -338,7 +374,16 @@ export const PaperCanvas: React.FC<PaperCanvasProps> = ({
       {/* Drafting-Table Viewport */}
       <div
         ref={containerRef}
-        className="flex-1 min-h-0 overflow-auto studio-scroll drafting-backdrop flex"
+        className={`flex-1 min-h-0 overflow-auto studio-scroll flex ${
+          canvasBg === 'dark' ? 'bg-slate-950' : 'bg-zinc-100'
+        }`}
+        style={{
+          backgroundImage:
+            canvasBg === 'dark'
+              ? 'radial-gradient(circle at 1px 1px, rgba(148, 163, 184, 0.12) 1px, transparent 0)'
+              : 'radial-gradient(circle at 1px 1px, rgba(113, 113, 122, 0.14) 1px, transparent 0)',
+          backgroundSize: '20px 20px',
+        }}
       >
         <div className="m-auto p-6 shrink-0">
           <div
@@ -351,7 +396,11 @@ export const PaperCanvas: React.FC<PaperCanvasProps> = ({
           {/* Top Millimeter/Inch Ruler */}
           {showRulers && (
             <div
-              className="absolute top-0 border-b border-zinc-300 dark:border-slate-700 bg-zinc-200/70 dark:bg-slate-900/90 text-zinc-600 dark:text-slate-400 font-mono tabular-nums select-none overflow-hidden"
+              className={`absolute top-0 border-b font-mono tabular-nums select-none overflow-hidden ${
+                canvasBg === 'dark'
+                  ? 'border-slate-700 bg-slate-900/95 text-slate-400'
+                  : 'border-zinc-300 bg-zinc-200/70 text-zinc-600'
+              }`}
               style={{
                 left: 28,
                 width: sheetPxW,
@@ -361,7 +410,9 @@ export const PaperCanvas: React.FC<PaperCanvasProps> = ({
               {xTicks.map((mm) => (
                 <div
                   key={mm}
-                  className="absolute bottom-0 border-l border-zinc-400 dark:border-slate-600"
+                  className={`absolute bottom-0 border-l ${
+                    canvasBg === 'dark' ? 'border-slate-600' : 'border-zinc-400'
+                  }`}
                   style={{ left: mm * pxPerMm, height: 10 }}
                 >
                   <span className="absolute -top-3.5 left-0.5 text-[9px] leading-none">
@@ -375,7 +426,11 @@ export const PaperCanvas: React.FC<PaperCanvasProps> = ({
           {/* Left Millimeter/Inch Ruler */}
           {showRulers && (
             <div
-              className="absolute left-0 border-r border-zinc-300 dark:border-slate-700 bg-zinc-200/70 dark:bg-slate-900/90 text-zinc-600 dark:text-slate-400 font-mono tabular-nums select-none overflow-hidden"
+              className={`absolute left-0 border-r font-mono tabular-nums select-none overflow-hidden ${
+                canvasBg === 'dark'
+                  ? 'border-slate-700 bg-slate-900/95 text-slate-400'
+                  : 'border-zinc-300 bg-zinc-200/70 text-zinc-600'
+              }`}
               style={{
                 top: 24,
                 width: 28,
@@ -385,7 +440,9 @@ export const PaperCanvas: React.FC<PaperCanvasProps> = ({
               {yTicks.map((mm) => (
                 <div
                   key={mm}
-                  className="absolute right-0 border-t border-zinc-400 dark:border-slate-600"
+                  className={`absolute right-0 border-t ${
+                    canvasBg === 'dark' ? 'border-slate-600' : 'border-zinc-400'
+                  }`}
                   style={{ top: mm * pxPerMm, width: 10 }}
                 >
                   <span className="absolute right-3 -top-1.5 text-[9px] leading-none">
@@ -396,9 +453,13 @@ export const PaperCanvas: React.FC<PaperCanvasProps> = ({
             </div>
           )}
 
-          {/* Physical White Sheet */}
+          {/* Physical Sheet Surface (Dark or White Canvas) */}
           <div
-            className="relative bg-white shadow-lg ring-1 ring-zinc-300 dark:ring-slate-700 overflow-hidden select-none"
+            className={`relative shadow-lg ring-1 overflow-hidden select-none ${
+              canvasBg === 'dark'
+                ? 'bg-zinc-900 ring-slate-700'
+                : 'bg-white ring-zinc-300'
+            }`}
             style={{
               width: sheetPxW,
               height: sheetPxH,
@@ -459,16 +520,24 @@ export const PaperCanvas: React.FC<PaperCanvasProps> = ({
                   }}
                   className={`group absolute transition-colors duration-100 ${
                     isDragTarget
-                      ? 'z-20 ring-2 ring-orange-600 bg-orange-50/70'
+                      ? 'z-20 ring-2 ring-orange-600 bg-orange-500/20'
                       : isSelected
                         ? 'z-20 ring-2 ring-orange-600'
                         : cell
                           ? showCutGuides
-                            ? 'border border-dashed border-zinc-400 hover:ring-1 hover:ring-orange-500 cursor-grab active:cursor-grabbing'
+                            ? `border border-dashed ${canvasBg === 'dark' ? 'border-zinc-600' : 'border-zinc-400'} hover:ring-1 hover:ring-orange-500 cursor-grab active:cursor-grabbing`
                             : 'hover:ring-1 hover:ring-orange-500 cursor-grab active:cursor-grabbing'
                           : showCutGuides
-                            ? 'border border-dashed border-zinc-300 bg-zinc-50/40 hover:bg-orange-50/40 hover:border-orange-400 cursor-pointer'
-                            : 'border border-zinc-200/80 bg-zinc-50/30 hover:bg-orange-50/40 hover:border-orange-400 cursor-pointer'
+                            ? `border border-dashed ${
+                                canvasBg === 'dark'
+                                  ? 'border-zinc-700 bg-zinc-800/35 hover:bg-orange-950/30'
+                                  : 'border-zinc-300 bg-zinc-50/40 hover:bg-orange-50/40'
+                              } hover:border-orange-400 cursor-pointer`
+                            : `border ${
+                                canvasBg === 'dark'
+                                  ? 'border-zinc-800 bg-zinc-800/25 hover:bg-orange-950/30'
+                                  : 'border-zinc-200/80 bg-zinc-50/30 hover:bg-orange-50/40'
+                              } hover:border-orange-400 cursor-pointer`
                   }`}
                 >
                   {cell ? (
@@ -479,6 +548,7 @@ export const PaperCanvas: React.FC<PaperCanvasProps> = ({
                         cellHeightMm={metrics.cellHeightMm}
                         assetsById={assetsById}
                         pxPerMm={pxPerMm}
+                        canvasBg={canvasBg}
                       />
 
                       {/* Screen-only Slot Coordinate & Quick Actions (+1 / ×) */}
@@ -512,7 +582,11 @@ export const PaperCanvas: React.FC<PaperCanvasProps> = ({
                     </>
                   ) : (
                     <div className="w-full h-full flex flex-col items-center justify-center pointer-events-none">
-                      <span className="font-mono tabular-nums text-[10px] text-zinc-400/90">
+                      <span
+                        className={`font-mono tabular-nums text-[10px] ${
+                          canvasBg === 'dark' ? 'text-zinc-500' : 'text-zinc-400/90'
+                        }`}
+                      >
                         {coordLabel}
                       </span>
                     </div>

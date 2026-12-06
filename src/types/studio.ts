@@ -1,6 +1,7 @@
 export type Unit = 'mm' | 'in';
 export type Orientation = 'portrait' | 'landscape';
 export type GridSizingMode = 'byCount' | 'byCellSize';
+export type CanvasBackground = 'dark' | 'white';
 
 export type PaperCategory =
   | 'Standard Office'
@@ -114,13 +115,89 @@ export interface PdfPageCellItem extends BaseCellItem {
   caption: string;
 }
 
+// Custom Label Design System Elements (normalized 0..100 percentage coords)
+export interface BaseLabelElement {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  opacity?: number; // 0.05 to 1.0 (default 1)
+}
+
+export interface TextLabelElement extends BaseLabelElement {
+  kind: 'text';
+  text: string;
+  fontSizePt: number;
+  fontWeight: 'normal' | 'bold';
+  fontFamily: 'sans' | 'mono';
+  color: string;
+  align: 'left' | 'center' | 'right';
+}
+
+export interface SvgLabelElement extends BaseLabelElement {
+  kind: 'svg';
+  svgId: string;
+  color: string;
+}
+
+export interface ImageLabelElement extends BaseLabelElement {
+  kind: 'image';
+  assetId: string;
+  label: string;
+  fit: 'contain' | 'cover';
+}
+
+export interface QrLabelElement extends BaseLabelElement {
+  kind: 'qr';
+  payload: string;
+}
+
+export interface BarcodeLabelElement extends BaseLabelElement {
+  kind: 'barcode';
+  payload: string;
+  format: BarcodeFormat;
+  showText: boolean;
+}
+
+export interface ShapeLabelElement extends BaseLabelElement {
+  kind: 'shape';
+  shape: 'rect' | 'pill' | 'line_h' | 'line_v';
+  fill: string;
+  stroke: string;
+  strokeWidth: number;
+}
+
+export type LabelElement =
+  | TextLabelElement
+  | SvgLabelElement
+  | ImageLabelElement
+  | QrLabelElement
+  | BarcodeLabelElement
+  | ShapeLabelElement;
+
+export interface CustomLabelDesign {
+  id: string;
+  name: string;
+  backgroundColor: string;
+  borderColor: string;
+  borderWidthMm: number;
+  elements: LabelElement[];
+}
+
+export interface CustomDesignCellItem extends BaseCellItem {
+  type: 'custom_design';
+  design: CustomLabelDesign;
+}
+
 export type CellItem =
   | QrCellItem
   | BarcodeCellItem
   | TicketCellItem
   | TextCellItem
   | ImageCellItem
-  | PdfPageCellItem;
+  | PdfPageCellItem
+  | CustomDesignCellItem;
 
 export type SheetPage = Array<CellItem | null>;
 export type SheetLayout = SheetPage[];
@@ -162,6 +239,7 @@ export interface GridMetrics {
 
 export interface StudioPreferences {
   theme: 'light' | 'dark';
+  canvasBg: CanvasBackground;
   showCutGuides: boolean;
   showRulers: boolean;
   zoom: number; // 0 = Fit to screen, else 0.5..1.5
